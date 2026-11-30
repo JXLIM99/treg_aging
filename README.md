@@ -1,7 +1,5 @@
 # treg_aging
 
-Analysis code for *Spatial Distribution and Contribution of TIGIT+ T regulatory cells towards Tumor Immunity at Single-Cell Resolution in an Aging Immune System*.
-
 The repository contains the spatial transcriptomics (CosMx), spatial proteomics (MACSima) and single-cell RNA-seq analyses. Each folder covers one dataset, and scripts are named after the figure panels they produce. Where a script says a test was run in GraphPad Prism, the script exports the table that was analysed in Prism.
 
 ---
@@ -93,8 +91,8 @@ The repository contains the spatial transcriptomics (CosMx), spatial proteomics 
 Clone the repository:
 
 ```bash
-git clone https://github.com/[user]/[repo].git
-cd [repo]
+git clone https://github.com/JXLIM99/treg_aging.git
+cd treg_aging
 ```
 
 Install the R packages:
