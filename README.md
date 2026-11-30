@@ -12,8 +12,6 @@
 | Processor | Apple M3 Ultra |
 | Memory | 256 GB Unified Memory |
 
-The analysis was run with 256 GB Unified Memory.
-
 ### Software
 
 **R 4.5.2**
