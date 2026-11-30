@@ -130,19 +130,22 @@ vln_list <- lapply(c("TIGIT", "PDCD1", "TNFRSF8"), function(g) {
 })
 wrap_plots(vln_list, nrow = 1)
 
-# Fig 3h-j: Treg as receiver within C2, C1 and C9
-community_types <- list(
-  "1" = c("Treg", "CD8_T", "Mac", "Mac_RTM", "Mac_LAM", "Mac_ISG", "Mono", "Fibroblast", "Tumour"),
-  "2" = c("Treg", "CD8_T", "CD4_T", "Mac", "Mac_RTM", "cDC2", "Mono", "Fibroblast", "Tumour", "Pericyte", "BEC"),
-  "9" = c("CD4_T", "CD4_Tfh", "Treg", "CD8_T", "NK", "B", "Plasma", "Mac", "Mac_RTM", "Mac_LAM",
-          "Mac_ISG", "Mac_Reg", "Mono", "cDC1", "cDC2", "mregDC", "DC_ISG", "pDC", "Langerhans", "Fibroblast"))
+# Fig 3h-j: Treg as receiver within C1, C2 and C9
+community_types <- lapply(setNames(hubs, hubs), function(k) {
+  cosmx_obj@meta.data %>%
+    filter(community == k, FinalCellType != "Cycling") %>%
+    count(FinalCellType, Patient_ID) %>%
+    complete(FinalCellType, Patient_ID, fill = list(n = 0)) %>%
+    group_by(FinalCellType) %>% filter(min(n) >= 5) %>%
+    pull(FinalCellType) %>% as.character() %>% unique()
+})
 cellchat_comm <- lapply(names(community_types), function(k) {
   so <- subset(cosmx_obj, subset = community == k & FinalCellType %in% community_types[[k]])
   so$FinalCellType <- droplevels(factor(so$FinalCellType))
   run_by_age(so)
 })
 names(cellchat_comm) <- paste0("C", names(community_types))
-for (k in c("C2", "C1", "C9")) {
+for (k in c("C1", "C2", "C9")) {
   print(netVisual_bubble(cellchat_comm[[k]]$merged, targets.use = "Treg",
                          comparison = c(1, 2), max.dataset = 2, angle.x = 90, remove.isolate = TRUE,
                          title.name = paste("Treg as receiver within", k), color.text = unname(age_cols)))
