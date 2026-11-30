@@ -21,7 +21,15 @@ so <- readRDS("seurat_object.rds")
 so <- subset(so, subset = Sample_Tag != "Multiplet" & Sample_Tag != "Undetermined" &
                nCount_RNA >= 1200 & nCount_RNA <= 60000 & nFeature_RNA >= 55 & nFeature_RNA <= 200)
 
-# Normalisation, integration and clustering
+# Separate AbSeq antibody features from RNA
+counts <- LayerData(so, assay = "RNA", layer = "counts")
+abseq <- grep("-pAbO$", rownames(counts), value = TRUE)
+so[["ADT"]] <- CreateAssay5Object(counts = counts[abseq, ])
+so[["RNA"]] <- CreateAssay5Object(counts = counts[setdiff(rownames(counts), abseq), ])
+so <- NormalizeData(so, assay = "ADT", normalization.method = "CLR", margin = 2)
+DefaultAssay(so) <- "RNA"
+
+# Normalisation, integration and clustering (RNA only)
 so_list <- SplitObject(so, split.by = "Sample_ID")
 so_list <- lapply(so_list, function(x) FindVariableFeatures(NormalizeData(x), nfeatures = 2000))
 features <- SelectIntegrationFeatures(so_list, nfeatures = 2000)
@@ -33,9 +41,11 @@ so <- RunPCA(so, npcs = 50)
 so <- FindNeighbors(so, dims = 1:15)
 so <- RunUMAP(so, dims = 1:15)
 so <- FindClusters(so, resolution = 0.6)
+DefaultAssay(so) <- "RNA"
+so[["RNA"]] <- JoinLayers(so[["RNA"]])
+so <- NormalizeData(so)
 
 # Fig 5c: UMAP of HC and HCC PBMCs
-DefaultAssay(so) <- "RNA"
 so$celltypes <- factor(so$celltypes, levels = names(imm_palette))
 DimPlot(so, reduction = "umap", group.by = "celltypes", cols = imm_palette, raster = FALSE)
 DimPlot(so, reduction = "umap", group.by = "celltypes", split.by = "Sample_Name", cols = imm_palette, raster = FALSE)
@@ -43,7 +53,8 @@ DimPlot(so, reduction = "umap", group.by = "celltypes", split.by = "Sample_Name"
 # Fig 5d: TIGIT in Tregs, HC vs HCC (clustered Wilcoxon rank-sum test)
 treg <- subset(so, subset = celltypes == "Treg")
 treg_tigit <- FetchData(treg, vars = c("Sample_Name", "Sample_ID", "TIGIT"), layer = "data")
-p_clus <- clusWilcox.test(TIGIT ~ Sample_Name + cluster(Sample_ID), data = treg_tigit, method = "ds")$p.value
+p_clus <- clusWilcox.test(x = treg_tigit$TIGIT, cluster = treg_tigit$Sample_ID,
+                          group = treg_tigit$Sample_Name, method = "ds")$p.value
 so$celltypes_split <- paste(so$Sample_Name, so$celltypes, sep = "_")
 Idents(so) <- "celltypes_split"
 VlnPlot(so, features = "TIGIT", idents = c("HC_Treg", "LC_Treg"), cols = c("darkcyan", "salmon"), adjust = 0.8) +
@@ -62,14 +73,7 @@ ggplot(so@meta.data, aes(Sample_ID, fill = celltypes)) +
   labs(x = NULL, y = "Frequency (%)", fill = NULL) +
   theme_classic()
 
-# Fig S5c: marker gene expression across cell types (AbSeq features separated from RNA)
-counts <- LayerData(so, assay = "RNA", layer = "counts")
-abseq <- grep("-pAbO$", rownames(counts), value = TRUE)
-so[["ADT"]] <- CreateAssay5Object(counts = counts[abseq, ])
-so[["RNA"]] <- CreateAssay5Object(counts = counts[setdiff(rownames(counts), abseq), ])
-so <- NormalizeData(so)
-so <- NormalizeData(so, assay = "ADT", normalization.method = "CLR", margin = 2)
-
+# Fig S5c: marker gene expression across cell types
 Idents(so) <- "celltypes"
 DE_celltype <- FindAllMarkers(so, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25) %>% filter(p_val_adj < 0.05)
 write.xlsx(DE_celltype, "DE_celltype_HC_HCC.xlsx")
