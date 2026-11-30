@@ -1,1 +1,744 @@
+# Libraries
+library(Seurat)
+library(harmony)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(scCustomize)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+library(pheatmap)
+library(RColorBrewer)
+library(data.table)
+library(dbscan)
+library(Rphenograph)
+library(clustree)
+library(Rtsne)
+library(clusrank)
+library(ggpubr)
+library(lme4)
+library(SingleCellExperiment)
+library(slingshot)
+library(tradeSeq)
+library(CellChat)
+library(RANN)
+library(openxlsx)
 
+options(future.globals.maxSize = 8000 * 1024^2)
+
+# Colour palettes
+celltype_coarse_palette <- c(
+  "Adnexal" = "#2F4F4F", "Basal KC" = "#7F7F7F", "Suprabasal KC" = "#C7C7C7",
+  "Tumour" = "#8B0000", "Fibroblast" = "#F1A9A0", "Pericyte" = "#3F007D",
+  "BEC" = "#2AB0C5", "LEC" = "#8DD3C7", "Treg" = "#0000FF", "T" = "#9D00FF",
+  "NK" = "#FF00FF", "B" = "#E8601C", "Plasma" = "#F0C808", "Mast" = "#145A32",
+  "Macrophage" = "#17807E", "cDC2" = "#33A02C", "cDC1" = "#B2DF8A", "pDC" = "#A6D854",
+  "mregDC" = "#B15928", "Cycling" = "#4B0082")
+
+all_palette <- c(
+  "Basal KC" = "#BDBDBD", "Suprabasal KC" = "#4A4A4A", "Tumour" = "#7A0016",
+  "HairFollicle" = "#8C5E3C", "SweatGland" = "#E8C547", "SebaceousGland" = "#F7EBBF",
+  "Fibroblast" = "#F1A9A0", "Pericyte" = "#C25E00", "SMC" = "#BFA06B",
+  "LEC" = "#7FB2E5", "BEC" = "#0B4F9C",
+  "Treg" = "#3B2FE8", "CD4_Tfh" = "#9B30FF", "CD4_T" = "#D9A0FF", "CD8_T" = "#F2C6E8", "NK" = "#FF00FF",
+  "B" = "#E8601C", "Plasma" = "#F5A623",
+  "Mac_RTM" = "#00494E", "Mac_LAM" = "#1B9E8F", "Mac_SPP1" = "#7FD4C1", "Mac_ISG" = "#2E6E3F",
+  "Mac_Reg" = "#D7E8A0", "Mac" = "#9FBF3B", "Mono" = "#5CA904", "Neutrophil" = "#00E5B0", "Mast" = "#E7298A",
+  "cDC1" = "#2C1E5C", "cDC2" = "#6A4FA3", "AS_DC" = "#9333A8", "pDC" = "#8B1A6B",
+  "Langerhans" = "#AD1457", "mregDC" = "#D4739A", "DC_ISG" = "#F48FB1",
+  "Cycling" = "#4B0082")
+
+niches_palette <- c("1" = "#442288", "2" = "#6CA2EA", "3" = "#B5D33D", "4" = "#FED23F",
+                    "5" = "#EB7D5B", "6" = "#882255", "7" = "#117733", "8" = "#DDCC77")
+
+community_palette <- c(
+  "1" = "#772288", "2" = "#332288", "3" = "#6CA2EA", "4" = "#88CCEE", "5" = "#44AA99",
+  "6" = "#117733", "7" = "#B5D33D", "8" = "#999933", "9" = "#DDCC77", "10" = "#FED23F",
+  "11" = "#EB7D5B", "12" = "#CC6677", "13" = "#882255", "14" = "#AA4499", "15" = "#D67BC5",
+  "16" = "#9E6BB5")
+
+age_cols <- c("<60 yrs" = "#2166ac", ">60 yrs" = "#d6604d")
+patient_order <- c("Pt1", "Pt3", "Pt5", "Pt2", "Pt4", "Pt6")
+
+# Load data
+cosmx_obj <- readRDS("seurat_object.rds")
+
+cosmx_obj@meta.data <- cosmx_obj@meta.data %>%
+  mutate(Patient_ID = case_when(fov >= 1 & fov <= 11 ~ "Pt5",
+                                fov >= 12 & fov <= 24 ~ "Pt6",
+                                fov >= 25 & fov <= 35 ~ "Pt4",
+                                fov >= 36 & fov <= 44 ~ "Pt3",
+                                fov >= 45 & fov <= 53 ~ "Pt1",
+                                fov >= 54 & fov <= 64 ~ "Pt2"),
+         Age_group = ifelse(Patient_ID %in% c("Pt1", "Pt3", "Pt5"), "<60 yrs", ">60 yrs"))
+
+# Quality control
+VlnPlot(cosmx_obj, features = c("nCount_RNA", "nFeature_RNA"), group.by = "Patient_ID", pt.size = 0)
+cosmx_obj <- subset(cosmx_obj, subset = nFeature_RNA > 50 & nFeature_RNA < 3500 &
+                      nCount_RNA > 100 & nCount_RNA < 10000)
+
+# Normalisation and integration
+process <- function(so, nd) {
+  DefaultAssay(so) <- "RNA"
+  if ("SCT" %in% Assays(so)) so[["SCT"]] <- NULL
+  so@reductions <- list(); so@graphs <- list(); so@neighbors <- list()
+  so[["RNA"]] <- JoinLayers(so[["RNA"]])
+  so[["RNA"]] <- split(so[["RNA"]], f = so$Patient_ID)
+  so <- SCTransform(so, assay = "RNA", verbose = FALSE)
+  so <- RunPCA(so, npcs = min(50, ncol(so) - 1), verbose = FALSE)
+  so <- RunHarmony(so, group.by.vars = "Patient_ID", reduction.use = "pca",
+                   dims.use = 1:nd, reduction.save = "harmony")
+  so <- RunUMAP(so, reduction = "harmony", dims = 1:nd)
+  so <- FindNeighbors(so, reduction = "harmony", dims = 1:nd)
+  so[["RNA"]] <- JoinLayers(so[["RNA"]])
+  NormalizeData(so, assay = "RNA")
+}
+
+find_markers <- function(so, ident) {
+  Idents(so) <- ident
+  FindAllMarkers(so, assay = "RNA", slot = "data", only.pos = TRUE,
+                 min.pct = 0.1, logfc.threshold = 0.25) %>% filter(p_val_adj < 0.05)
+}
+
+cosmx_obj <- process(cosmx_obj, nd = 50)
+
+# Fig 1a: UMAP of broad cell types
+DimPlot(cosmx_obj, group.by = "celltype_coarse", cols = celltype_coarse_palette, raster = TRUE) |
+  DimPlot(cosmx_obj, group.by = "celltype_coarse", split.by = "Age_group",
+          cols = celltype_coarse_palette, raster = TRUE)
+
+# Fig 1b: broad cell type frequency per patient
+freq_bar <- function(md, fill_col, palette) {
+  md %>% mutate(Patient_ID = factor(Patient_ID, levels = patient_order)) %>%
+    ggplot(aes(Patient_ID, fill = .data[[fill_col]])) +
+    geom_bar(position = "fill") +
+    scale_y_continuous(labels = scales::percent_format()) +
+    scale_fill_manual(values = palette) +
+    labs(x = NULL, y = "Frequency (%)", fill = NULL) +
+    theme_classic()
+}
+freq_bar(cosmx_obj@meta.data, "celltype_coarse", celltype_coarse_palette)
+
+# Fig S1d: broad cell type marker dot plot
+marker_dotplot <- function(obj, group_col, markers, levels_use) {
+  markers <- lapply(markers, function(g) g[g %in% rownames(obj)])
+  features <- unname(unlist(markers))
+  keep <- which(as.character(obj@meta.data[[group_col]]) %in% names(markers))
+  dat <- LayerData(obj, assay = "RNA", layer = "data")[features, keep, drop = FALSE]
+  ct <- factor(as.character(obj@meta.data[[group_col]])[keep], levels = names(markers))
+  exp_mean <- t(apply(dat, 1, function(g) tapply(g, ct, mean)))
+  exp_pos <- t(apply(dat, 1, function(g) tapply(g, ct, function(x) 100 * mean(x > 0))))
+  mat <- data.frame(gene = factor(rep(features, ncol(exp_mean)), levels = features),
+                    celltype = factor(rep(colnames(exp_mean), each = length(features)),
+                                      levels = intersect(levels_use, colnames(exp_mean))),
+                    exp_mean = as.vector(exp_mean), exp_pos = as.vector(exp_pos))
+  mat$exp_pos[mat$exp_pos < 1] <- NA
+  hlines <- head(cumsum(lengths(markers)), -1) + 0.5
+  ggplot(mat) +
+    geom_hline(yintercept = hlines, colour = "lightgrey", linetype = "dashed") +
+    geom_point(aes(celltype, gene, fill = exp_mean, size = exp_pos), colour = "black", shape = 21) +
+    scale_fill_gradientn(colours = colorRampPalette(c("white", "#FDDBC7", "#F4A582", "#D6604D", "#B2182B"))(100),
+                         limits = c(0, 3), oob = scales::squish, name = "Mean expression") +
+    scale_size(range = c(0, 7), name = "Percent expressed") +
+    coord_flip() +
+    theme_bw(base_size = 15) +
+    theme(axis.title = element_blank(), legend.position = "bottom", panel.grid = element_blank(),
+          axis.text.x = element_text(angle = 270, hjust = 0, vjust = 0.5, colour = "black", face = "italic"),
+          axis.text.y = element_text(colour = "black"),
+          panel.border = element_rect(linewidth = 1.2, colour = "black"))
+}
+
+broad_markers <- list(
+  "Basal KC" = c("KRT5", "KRT15", "COL17A1"), "Suprabasal KC" = c("KRT1", "KRT10", "CSTA"),
+  Tumour = c("MLANA", "SOX10", "MLPH"), Adnexal = c("SCGB2A2", "ALOX15B", "KRT7"),
+  Fibroblast = c("COL1A1", "DCN", "COL6A3"), Pericyte = c("NOTCH3", "TAGLN", "ITGA7"),
+  LEC = c("CCL21", "PROX1", "LYVE1"), BEC = c("VWF", "PECAM1", "PLVAP"),
+  T = c("CD3D", "CD3E", "IL7R"), Treg = c("FOXP3", "CTLA4", "IL2RA"), NK = c("GNLY", "NKG7", "KLRD1"),
+  B = c("MS4A1", "CD19", "CD22"), Plasma = c("IGHG1/2", "IGHA1", "MZB1"),
+  Macrophage = c("C1QC", "CD163", "CD14"), Mast = c("TPSAB1/2", "CPA3", "HDC"),
+  cDC1 = c("CLEC9A", "XCR1", "IRF8"), cDC2 = c("CD1C", "FCER1A", "CLEC10A"),
+  pDC = c("CLEC4C", "LILRA4", "PLD4"), mregDC = c("LAMP3", "CCR7", "CD83"),
+  Cycling = c("H3C2", "MKI67", "TOP2A"))
+marker_dotplot(cosmx_obj, "celltype_coarse", broad_markers, names(celltype_coarse_palette))
+
+# Fig S1e: Treg marker expression
+FeaturePlot_scCustom(cosmx_obj, features = c("CD4", "FOXP3", "IL2RA"), na_cutoff = 3,
+                     max.cutoff = "q98", order = TRUE, na_color = "lightgray",
+                     colors_use = viridis_light_high)
+
+# Niche analysis
+cosmx_obj <- BuildNicheAssay(object = cosmx_obj, fov = "B12_S4_MPN403", group.by = "celltype_coarse",
+                             niches.k = 8, neighbors.k = 50)
+cosmx_obj$niches <- factor(cosmx_obj$niches, levels = names(niches_palette))
+
+# Fig 1c-d: spatial niches and cell types
+ImageDimPlot(cosmx_obj, fov = "B12_S4_MPN403", group.by = "niches", cols = niches_palette,
+             size = 0.3, border.size = NA, axes = FALSE)
+ImageDimPlot(cosmx_obj, fov = "B12_S4_MPN403", group.by = "celltype_coarse", cols = celltype_coarse_palette,
+             size = 0.3, border.size = NA, axes = FALSE)
+
+# Fig 1e: cell type enrichment in niches
+niche_heatmap <- function(obj, niche_palette, cell_palette, star_min_z = 0.5) {
+  meta <- obj@meta.data %>%
+    transmute(niche = factor(niches, levels = names(niche_palette)),
+              celltype = factor(celltype_coarse, levels = names(cell_palette)),
+              patient = Patient_ID) %>%
+    filter(!is.na(niche), !is.na(celltype))
+  mat <- meta %>% count(niche, celltype) %>% complete(niche, celltype, fill = list(n = 0)) %>%
+    group_by(niche) %>% mutate(prop = n / sum(n)) %>% ungroup() %>%
+    select(-n) %>% pivot_wider(names_from = celltype, values_from = prop) %>%
+    tibble::column_to_rownames("niche") %>% as.matrix()
+  mat <- mat[, colSums(mat) > 0, drop = FALSE]
+  z <- scale(mat); z[is.na(z)] <- 0
+  pp <- meta %>% count(patient, niche, celltype) %>%
+    complete(patient, niche, celltype, fill = list(n = 0)) %>%
+    group_by(patient, niche) %>% mutate(prop = n / sum(n)) %>% ungroup() %>% filter(!is.na(prop))
+  st <- expand.grid(niche = rownames(z), celltype = colnames(z), stringsAsFactors = FALSE)
+  st$p <- mapply(function(nc, ct) {
+    x <- pp$prop[pp$niche == nc & pp$celltype == ct]
+    y <- pp$prop[pp$niche != nc & pp$celltype == ct]
+    suppressWarnings(wilcox.test(x, y, alternative = "greater")$p.value)
+  }, st$niche, st$celltype)
+  st$p_adj <- p.adjust(st$p, "BH")
+  st$z <- z[cbind(st$niche, st$celltype)]
+  st$star <- case_when(is.na(st$p_adj) | abs(st$z) < star_min_z ~ "",
+                       st$p_adj < 0.001 ~ "***", st$p_adj < 0.01 ~ "**", st$p_adj < 0.05 ~ "*", TRUE ~ "")
+  stars <- matrix("", nrow(z), ncol(z), dimnames = dimnames(z))
+  stars[cbind(st$niche, st$celltype)] <- st$star
+  row_hc <- hclust(dist(z), method = "complete")
+  col_ord <- order(match(apply(z, 2, which.max), rev(row_hc$order)), -apply(z, 2, max))
+  z <- z[, col_ord]; stars <- stars[, col_ord]
+  ht <- Heatmap(z, name = "Enrichment Score", col = colorRamp2(c(-2, 0, 2), c("#2166ac", "white", "#b2182b")),
+                cluster_rows = row_hc, cluster_columns = FALSE, border = TRUE,
+                left_annotation = rowAnnotation(Niche = rownames(z), col = list(Niche = niche_palette),
+                                                show_annotation_name = FALSE),
+                top_annotation = HeatmapAnnotation(CellType = colnames(z), col = list(CellType = cell_palette),
+                                                   show_annotation_name = FALSE),
+                cell_fun = function(j, i, x, y, w, h, fill)
+                  grid.text(stars[i, j], x, y, vjust = 0.75,
+                            gp = gpar(fontsize = 9, col = ifelse(abs(z[i, j]) > 1.5, "white", "black"))))
+  draw(ht)
+  invisible(st)
+}
+niche_stats <- niche_heatmap(cosmx_obj, niches_palette, celltype_coarse_palette)
+
+# Fig 1f: niche proportion by age group
+cosmx_obj@meta.data %>% count(Age_group, niches) %>% group_by(Age_group) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes("", prop, fill = niches)) +
+  geom_col(width = 1, colour = "white") +
+  coord_polar("y") +
+  geom_text(aes(label = scales::percent(prop, accuracy = 1)), position = position_stack(vjust = 0.5), size = 3) +
+  facet_wrap(~ factor(Age_group, levels = c("<60 yrs", ">60 yrs"))) +
+  scale_fill_manual(values = niches_palette) +
+  theme_void()
+
+# Fig S1g: niche frequency per patient
+freq_bar(cosmx_obj@meta.data, "niches", niches_palette)
+
+# Fig 1g: UMAP of finer cell types
+DimPlot(cosmx_obj, group.by = "FinalCellType", cols = all_palette, raster = TRUE) |
+  DimPlot(cosmx_obj, group.by = "FinalCellType", split.by = "Age_group", cols = all_palette, raster = TRUE)
+
+# Fig 1h: finer cell type frequency per patient
+freq_bar(cosmx_obj@meta.data, "FinalCellType", all_palette)
+
+# Fig S2a-c: non-immune compartment
+nonimmune_types <- c("Basal KC", "Suprabasal KC", "Tumour", "HairFollicle", "SweatGland", "SebaceousGland",
+                     "Fibroblast", "Pericyte", "SMC", "LEC", "BEC", "Cycling")
+NonIC <- process(subset(cosmx_obj, subset = FinalCellType %in% nonimmune_types), nd = 40)
+DimPlot(NonIC, group.by = "FinalCellType", cols = all_palette, raster = TRUE) |
+  DimPlot(NonIC, group.by = "FinalCellType", split.by = "Age_group", cols = all_palette, raster = TRUE)
+freq_bar(NonIC@meta.data, "FinalCellType", all_palette)
+write.xlsx(find_markers(NonIC, "FinalCellType"), "DE_NonIC_FinalCellType.xlsx")
+
+nonimmune_markers <- list(
+  "Basal KC" = c("COL17A1", "COL7A1", "ITGB4"), "Suprabasal KC" = c("KRT1", "KRT10", "CSTA"),
+  Tumour = c("MLANA", "SOX10", "MLPH"), SweatGland = c("SCGB2A2", "PIP", "KRT19"),
+  SebaceousGland = c("FADS2", "ACSBG1", "ALOX15B"), Fibroblast = c("COL1A1", "DCN", "COL6A3"),
+  Pericyte = c("NOTCH3", "ITGA7", "ABCC9"), SMC = c("DES", "ACTG2", "MYH11"),
+  LEC = c("CCL21", "PROX1", "LYVE1"), BEC = c("VWF", "PECAM1", "PODXL"),
+  Cycling = c("H3C2", "HMGB2", "STMN1"))
+marker_dotplot(cosmx_obj, "FinalCellType", nonimmune_markers, names(all_palette))
+
+# Fig S2d-f: immune compartment
+immune_types <- c("Treg", "CD4_Tfh", "CD4_T", "CD8_T", "NK", "B", "Plasma",
+                  "Mac_RTM", "Mac_LAM", "Mac_SPP1", "Mac_ISG", "Mac_Reg", "Mac", "Mono", "Neutrophil",
+                  "Mast", "cDC1", "cDC2", "AS_DC", "pDC", "Langerhans", "mregDC", "DC_ISG")
+IC <- process(subset(cosmx_obj, subset = FinalCellType %in% immune_types), nd = 50)
+DimPlot(IC, group.by = "FinalCellType", cols = all_palette, raster = TRUE) |
+  DimPlot(IC, group.by = "FinalCellType", split.by = "Age_group", cols = all_palette, raster = TRUE)
+freq_bar(IC@meta.data, "FinalCellType", all_palette)
+write.xlsx(find_markers(IC, "FinalCellType"), "DE_IC_FinalCellType.xlsx")
+
+immune_markers <- list(
+  CD4_T = c("IL7R", "TCF7"), CD4_Tfh = c("CXCL13", "PDCD1", "TOX"), Treg = c("FOXP3", "IL2RA", "CTLA4"),
+  CD8_T = c("GZMK", "NKG7", "CCL5"), NK = c("GNLY", "KLRD1", "KLRC3"),
+  B = c("MS4A1", "BANK1", "CD22"), Plasma = c("MZB1", "DERL3", "SDC1"),
+  Mac_RTM = c("STAB1", "F13A1", "MAF"), Mac_LAM = c("CHIT1", "CYP27A1", "TREM2"),
+  Mac_SPP1 = c("SPP1", "CHI3L1", "LPL"), Mac_ISG = c("CXCL9", "CXCL10", "GBP1"),
+  Mac_Reg = c("CCL18", "CCL13", "ENPP2"), Mac = c("C1QA", "C1QB", "C1QC"),
+  Mono = c("FCN1", "SERPINA1", "LILRB2"), Neutrophil = c("CSF3R", "TNFRSF10C"),
+  Mast = c("TPSAB1/2", "CPA3", "MS4A2"), cDC1 = c("XCR1", "CLEC9A", "BATF3"),
+  cDC2 = c("CD1C", "CLEC10A", "MNDA"), AS_DC = c("FCER1A", "AXL", "SVIL"),
+  pDC = c("LILRA4", "CLEC4C", "GZMB"), Langerhans = c("CD207", "CD1A", "FCGBP"),
+  mregDC = c("CCL22", "LAMP3", "CCR7"), DC_ISG = c("NR4A3", "NAMPT", "IDO1"))
+marker_dotplot(cosmx_obj, "FinalCellType", immune_markers, names(all_palette))
+
+# Community analysis: 15 um neighbourhoods
+celldata <- data.frame(cellID = colnames(cosmx_obj),
+                       cellType = as.character(cosmx_obj$FinalCellType),
+                       patient = cosmx_obj$Patient_ID,
+                       x = cosmx_obj$x_slide_mm * 1000,
+                       y = cosmx_obj$y_slide_mm * 1000)
+
+nb_table <- rbindlist(lapply(split(celldata, celldata$patient), function(d) {
+  nn <- frNN(as.matrix(d[, c("x", "y")]), eps = 15)
+  data.table(first = d$cellID[rep(seq_len(nrow(d)), lengths(nn$id))],
+             second = d$cellID[unlist(nn$id)])
+}))
+
+ct <- setNames(celldata$cellType, celldata$cellID)
+nb_long <- rbind(data.table(first = nb_table$first, type = ct[nb_table$second]),
+                 data.table(first = celldata$cellID, type = celldata$cellType))
+nb_counts <- dcast(nb_long, first ~ type, fun.aggregate = length, value.var = "type")
+nb_prop <- as.data.frame(nb_counts)
+rownames(nb_prop) <- nb_prop$first
+nb_prop <- nb_prop[celldata$cellID, -1]
+nb_prop <- nb_prop / rowSums(nb_prop)
+colnames(nb_prop) <- make.names(colnames(nb_prop))
+ct_cols <- colnames(nb_prop)
+
+# Community analysis: Louvain clustering and agglomeration
+run_phenograph <- function(mat, k) {
+  set.seed(12345)
+  as.integer(igraph::membership(Rphenograph(as.matrix(mat), k = k)[[2]]))
+}
+nb_prop$cluster <- run_phenograph(nb_prop[, ct_cols], k = 250)
+
+avg_neighb <- nb_prop %>% group_by(cluster) %>% summarise(across(all_of(ct_cols), mean))
+avg_mat <- as.matrix(avg_neighb[, ct_cols]); rownames(avg_mat) <- avg_neighb$cluster
+hc <- hclust(dist(avg_mat), method = "average")
+
+nb_prop$agglom28 <- cutree(hc, k = 28)[as.character(nb_prop$cluster)]
+nb_prop$community <- cutree(hc, k = 16)[as.character(nb_prop$cluster)]
+cosmx_obj$community <- factor(nb_prop$community[match(colnames(cosmx_obj), rownames(nb_prop))],
+                              levels = names(community_palette))
+neighb <- cbind(celldata, nb_prop[celldata$cellID, c("cluster", "community")])
+
+# Fig 1i: community composition
+comp_bar <- function(df, x, fill = "cellType", order = NULL) {
+  df[[x]] <- factor(df[[x]], levels = if (is.null(order)) sort(unique(df[[x]])) else order)
+  ggplot(df, aes(.data[[x]], fill = .data[[fill]])) +
+    geom_bar(position = "fill") +
+    scale_fill_manual(values = all_palette) +
+    scale_y_continuous(labels = scales::percent) +
+    coord_flip() +
+    labs(x = "Community", y = "Percentage distribution", fill = NULL) +
+    theme_classic()
+}
+comp_bar(neighb, "community")
+
+# Fig 1j: spatial distribution of communities
+ImageDimPlot(cosmx_obj, fov = "B12_S4_MPN403", group.by = "community", cols = community_palette,
+             size = 0.3, border.size = NA, axes = FALSE)
+
+# Fig S2g: raw community composition ordered by hierarchical clustering
+comp_bar(neighb, "cluster", order = avg_neighb$cluster[hc$order])
+
+# Fig S2h: clustree
+tree_df <- nb_prop %>% select(all_of(ct_cols), cluster, agglom28, community)
+names(tree_df)[(ncol(tree_df) - 2):ncol(tree_df)] <- paste0("Communities", c(41, 28, 16))
+clustree(tree_df, prefix = "Communities")
+
+# Fig S2i: robustness to k (k = 250 vs k = 350)
+cl_k350 <- run_phenograph(nb_prop[, ct_cols], k = 350)
+avg_k350 <- nb_prop[, ct_cols] %>% mutate(cluster = cl_k350) %>%
+  group_by(cluster) %>% summarise(across(everything(), mean))
+comparing_k <- bind_rows(mutate(avg_neighb, k_value = 250), mutate(avg_k350, k_value = 350))
+set.seed(1)
+tsne_k <- Rtsne(as.matrix(comparing_k[, ct_cols]), perplexity = min(10, floor((nrow(comparing_k) - 1) / 3)),
+                check_duplicates = FALSE)
+comparing_k$tSNE1 <- tsne_k$Y[, 1]; comparing_k$tSNE2 <- tsne_k$Y[, 2]
+ggplot(comparing_k, aes(tSNE1, tSNE2, colour = factor(k_value))) +
+  geom_point(size = 1.8) +
+  scale_colour_manual(values = c("#00203FFF", "#ADEFD1FF"), name = "k value") +
+  theme_classic()
+
+# Fig S2j: community composition per patient
+comp_bar(neighb, "community") + facet_wrap(~ factor(patient, levels = patient_order))
+
+# Fig 2a: tumour, vascular and immune hubs in a representative FOV
+cosmx_obj$hub <- ifelse(cosmx_obj$community %in% c("1", "2", "9"), as.character(cosmx_obj$community), NA)
+ImageDimPlot(cosmx_obj, fov = "B12_S4_MPN403", group.by = "hub", cols = community_palette[c("1", "2", "9")],
+             na.value = "grey90", size = 0.6, border.size = NA, axes = FALSE)
+
+# Fig 2b: composition of communities 1, 2 and 9
+comp_bar(filter(neighb, community %in% c(1, 2, 9)), "community")
+
+# Fig 2c-d: T cell distribution and ratios across communities
+hubs <- c("1", "2", "9")
+t_subsets <- c("CD4_T", "CD8_T", "Treg")
+tcell_counts <- cosmx_obj@meta.data %>%
+  mutate(community = as.character(community),
+         FinalCellType = ifelse(FinalCellType == "CD4_Tfh", "CD4_T", as.character(FinalCellType))) %>%
+  filter(community %in% hubs, FinalCellType %in% t_subsets) %>%
+  count(Patient_ID, Age_group, community, FinalCellType) %>%
+  complete(nesting(Patient_ID, Age_group), community = hubs, FinalCellType = t_subsets, fill = list(n = 0))
+
+tcell_distribution <- tcell_counts %>%
+  group_by(Patient_ID, FinalCellType) %>%
+  mutate(pct_of_subset = 100 * n / sum(n)) %>% ungroup()
+write.csv(tcell_distribution, "Fig2c_Tcell_distribution_perPatient.csv", row.names = FALSE)
+
+ratio_pairs <- list(c("CD8_T", "CD4_T"), c("CD8_T", "Treg"), c("CD4_T", "Treg"))
+tcell_ratios <- bind_rows(lapply(ratio_pairs, function(pr) {
+  tcell_counts %>% select(-Age_group) %>%
+    pivot_wider(names_from = FinalCellType, values_from = n) %>%
+    transmute(Patient_ID, community, ratio = paste(pr, collapse = ":"),
+              log2_ratio = log2((.data[[pr[1]]] + 0.5) / (.data[[pr[2]]] + 0.5)))
+}))
+write.csv(tcell_ratios, "Fig2d_Tcell_log2ratios_perPatient.csv", row.names = FALSE)
+
+ggplot(tcell_distribution, aes(community, pct_of_subset)) +
+  stat_summary(fun = mean, geom = "bar", fill = "grey80", colour = "black") +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.3) +
+  geom_point(aes(colour = Age_group), position = position_jitter(width = 0.1)) +
+  scale_colour_manual(values = age_cols) +
+  facet_wrap(~ FinalCellType) +
+  labs(x = "Community", y = "% of subset") +
+  theme_classic()
+
+# Fig 2e: CXCL9 expression in DCs and macrophages across communities
+dc_types <- c("cDC1", "cDC2", "AS_DC", "pDC", "Langerhans", "mregDC", "DC_ISG")
+mac_types <- c("Mac_RTM", "Mac_LAM", "Mac_SPP1", "Mac_ISG", "Mac_Reg", "Mac")
+community_clusrank <- function(obj, types, gene, comms = hubs) {
+  d <- FetchData(obj, vars = c(gene, "community", "Patient_ID", "FinalCellType")) %>%
+    filter(FinalCellType %in% types, community %in% comms)
+  names(d)[1] <- "value"
+  d$community <- as.character(d$community)
+  res <- bind_rows(lapply(combn(comms, 2, simplify = FALSE), function(pr) {
+    s <- filter(d, community %in% pr)
+    data.frame(group1 = pr[1], group2 = pr[2],
+               p = clusWilcox.test(value ~ community + cluster(Patient_ID), data = s, method = "ds")$p.value)
+  }))
+  res$p.adj <- p.adjust(res$p, "BH")
+  list(data = d, stats = res)
+}
+for (types in list(DC = dc_types, Mac = mac_types)) {
+  r <- community_clusrank(cosmx_obj, types, "CXCL9")
+  print(r$stats)
+  print(ggplot(r$data, aes(community, value, fill = community)) +
+          geom_violin(scale = "width", adjust = 0.5) +
+          geom_jitter(width = 0.28, size = 0.5) +
+          scale_fill_manual(values = community_palette) +
+          stat_pvalue_manual(r$stats, label = "p", y.position = max(r$data$value) * 1.1, step.increase = 0.1) +
+          labs(x = "Community", y = "CXCL9 expression") +
+          theme_classic() + NoLegend())
+}
+
+# Fig 2f: CXCL9+ DC and macrophage frequency vs T cell frequency
+cxcl9_counts <- LayerData(cosmx_obj, assay = "RNA", layer = "counts")["CXCL9", ]
+cl <- data.frame(patient = cosmx_obj$Patient_ID, community = as.character(cosmx_obj$community),
+                 ctype = as.character(cosmx_obj$FinalCellType), cxcl9 = as.numeric(cxcl9_counts)) %>%
+  filter(community %in% hubs)
+
+build_tab <- function(lineage_types) {
+  cl %>% group_by(patient, community) %>%
+    summarise(n_cells = n(),
+              tcell_pct = 100 * mean(ctype %in% c("CD4_T", "CD8_T", "CD4_Tfh", "Treg")),
+              n_lin = sum(ctype %in% lineage_types),
+              cx9_frac = ifelse(n_lin >= 3, sum(ctype %in% lineage_types & cxcl9 >= 1) / n_lin, NA),
+              .groups = "drop") %>%
+    filter(n_cells >= 3, !is.na(cx9_frac)) %>%
+    mutate(community = relevel(factor(community, levels = hubs), ref = "1"))
+}
+
+lrt_fit <- function(d) {
+  m0 <- lmer(tcell_pct ~ community + (1 | patient), data = d)
+  m1 <- lmer(tcell_pct ~ community + cx9_frac + (1 | patient), data = d)
+  a <- anova(m0, m1)
+  data.frame(chisq = a$Chisq[2], df = a$Df[2], p = a$`Pr(>Chisq)`[2], slope = fixef(m1)[["cx9_frac"]])
+}
+
+partial_resid <- function(d) {
+  d$y_resid <- residuals(lmer(tcell_pct ~ community + (1 | patient), data = d))
+  d$x_resid <- residuals(lmer(cx9_frac ~ community + (1 | patient), data = d))
+  d
+}
+
+lrt_res <- bind_rows(DC = lrt_fit(build_tab(dc_types)), Mac = lrt_fit(build_tab(mac_types)), .id = "population")
+print(lrt_res)
+resid_df <- bind_rows(DC = partial_resid(build_tab(dc_types)), Mac = partial_resid(build_tab(mac_types)),
+                      .id = "population")
+ggplot(resid_df, aes(100 * x_resid, y_resid)) +
+  geom_smooth(method = "lm", colour = "black") +
+  geom_point(aes(colour = community, shape = patient), size = 3) +
+  scale_colour_manual(values = community_palette) +
+  facet_wrap(~ population, scales = "free_x") +
+  labs(x = "CXCL9+ cells, % of lineage (adjusted)", y = "T cells, % (adjusted)") +
+  theme_classic()
+
+# Fig 2g: Treg subclustering
+treg_obj <- subset(cosmx_obj, subset = FinalCellType == "Treg")
+DefaultAssay(treg_obj) <- "RNA"
+treg_obj <- NormalizeData(treg_obj)
+treg_obj <- FindVariableFeatures(treg_obj)
+treg_obj <- ScaleData(treg_obj)
+treg_obj <- RunPCA(treg_obj, npcs = 20)
+treg_obj <- RunHarmony(treg_obj, group.by.vars = "Patient_ID")
+treg_obj <- RunUMAP(treg_obj, reduction = "harmony", dims = 1:6)
+treg_obj <- FindNeighbors(treg_obj, reduction = "harmony", dims = 1:6)
+treg_obj <- FindClusters(treg_obj, resolution = 0.5)
+DimPlot(treg_obj, group.by = "RNA_snn_res.0.5", label = TRUE)
+
+# Fig 2h: Slingshot trajectories
+naive_markers <- c("CCR7", "SELL", "TCF7", "LEF1", "IL7R", "KLF2", "BACH2")
+sce <- as.SingleCellExperiment(treg_obj, assay = "RNA")
+reducedDim(sce, "DR") <- Embeddings(treg_obj, "harmony")[, 1:6]
+reducedDim(sce, "UMAP") <- Embeddings(treg_obj, "umap")
+sce$cluster <- as.character(treg_obj$RNA_snn_res.0.5)
+naive_score <- Matrix::colMeans(logcounts(sce)[intersect(naive_markers, rownames(sce)), ])
+start_cluster <- names(which.max(tapply(naive_score, sce$cluster, mean)))
+sce <- slingshot(sce, clusterLabels = "cluster", reducedDim = "DR", start.clus = start_cluster,
+                 approx_points = 150, extend = "n")
+sds <- SlingshotDataSet(sce)
+umap_curves <- embedCurves(sce, "UMAP")
+curve_df <- bind_rows(lapply(seq_along(slingCurves(umap_curves)), function(i) {
+  s <- slingCurves(umap_curves)[[i]]$s[slingCurves(umap_curves)[[i]]$ord, ]
+  data.frame(UMAP_1 = s[, 1], UMAP_2 = s[, 2], lineage = paste0("Lineage", i))
+}))
+DimPlot(treg_obj, group.by = "RNA_snn_res.0.5") +
+  geom_path(data = curve_df, aes(UMAP_1, UMAP_2, group = lineage), inherit.aes = FALSE, linewidth = 1)
+
+state_lab <- c("0" = "Naive", "3" = "Effector", "2" = "Transition", "1" = "exTreg")
+treg_obj$state <- factor(state_lab[as.character(treg_obj$RNA_snn_res.0.5)], levels = state_lab)
+treg_obj@meta.data %>% count(Patient_ID, Age_group, state) %>%
+  group_by(Patient_ID) %>% mutate(pct = 100 * n / sum(n)) %>%
+  ggplot(aes(factor(Patient_ID, levels = patient_order), pct, fill = state)) +
+  geom_col() +
+  labs(x = NULL, y = "% of Tregs") +
+  theme_classic()
+
+# Fig 2i: naive and effector marker expression across Treg subclusters
+state_markers <- c("KLF2", "SELL", "CCR7", "TCF7", "LEF1", "FOXP3", "CTLA4", "IKZF2", "IL2RA",
+                   "TNFRSF9", "TNFRSF18", "TIGIT", "PDCD1", "TNFRSF8", "LAG3", "HAVCR2", "HLA-DRA")
+avg <- AverageExpression(treg_obj, features = intersect(state_markers, rownames(treg_obj)),
+                         group.by = "RNA_snn_res.0.5", assays = "RNA", layer = "data")$RNA
+pheatmap(t(scale(t(as.matrix(avg)))), cluster_rows = FALSE, cluster_cols = FALSE,
+         color = colorRampPalette(rev(brewer.pal(11, "RdBu")))(100), border_color = NA)
+
+# Fig 2j: differentially expressed genes across Treg subclusters
+Idents(treg_obj) <- "RNA_snn_res.0.5"
+DE_TregCluster <- FindAllMarkers(treg_obj, only.pos = TRUE, min.pct = 0.1, logfc.threshold = 0.25) %>%
+  filter(p_val_adj < 0.05)
+write.xlsx(DE_TregCluster, "DE_TregCluster.xlsx")
+top_genes <- DE_TregCluster %>% group_by(cluster) %>% slice_max(avg_log2FC, n = 10) %>% pull(gene) %>% unique()
+avg <- AverageExpression(treg_obj, features = top_genes, group.by = "RNA_snn_res.0.5",
+                         assays = "RNA", layer = "data")$RNA
+pheatmap(t(scale(t(as.matrix(avg)))), cluster_rows = FALSE, cluster_cols = FALSE,
+         color = colorRampPalette(rev(brewer.pal(11, "RdBu")))(100), border_color = NA)
+
+# Spatially informed CellChat
+process_cellchat <- function(so) {
+  data.input <- GetAssayData(so, assay = "RNA", layer = "data")
+  meta <- so@meta.data
+  meta$FinalCellType <- droplevels(as.factor(meta$FinalCellType))
+  meta$samples <- factor(meta$sample_id)
+  spatial.locs <- data.frame(x = meta$x_slide_mm * 1000, y = meta$y_slide_mm * 1000, row.names = rownames(meta))
+  spatial.factors <- data.frame(ratio = 1, tol = 0, row.names = levels(meta$samples))
+  cc <- createCellChat(object = data.input, meta = meta, group.by = "FinalCellType", datatype = "spatial",
+                       coordinates = spatial.locs, spatial.factors = spatial.factors)
+  cc@DB <- CellChatDB.human
+  cc <- subsetData(cc)
+  cc <- identifyOverExpressedGenes(cc)
+  cc <- identifyOverExpressedInteractions(cc)
+  cc <- computeCommunProb(cc, type = "truncatedMean", trim = 0.1, distance.use = TRUE,
+                          interaction.range = 250, scale.distance = 0.14, k.min = 3,
+                          contact.dependent = TRUE, contact.range = 15, population.size = FALSE)
+  cc <- filterCommunication(cc, min.cells = 3)
+  cc <- computeCommunProbPathway(cc)
+  cc <- aggregateNet(cc)
+  netAnalysis_computeCentrality(cc, slot.name = "netP")
+}
+
+run_by_age <- function(so) {
+  cc <- lapply(c("<60 yrs" = "<60 yrs", ">60 yrs" = ">60 yrs"), function(g) process_cellchat(subset(so, subset = Age_group == g)))
+  group.new <- union(levels(cc[[1]]@idents), levels(cc[[2]]@idents))
+  cc <- lapply(cc, liftCellChat, group.new = group.new)
+  c(cc, list(merged = mergeCellChat(cc, add.names = names(cc))))
+}
+
+cosmx_obj$sample_id <- paste(cosmx_obj$slide_ID_numeric, cosmx_obj$Patient_ID, cosmx_obj$tissue, sep = "_")
+Idents(cosmx_obj) <- "FinalCellType"
+cellchat_all <- run_by_age(cosmx_obj)
+
+# Fig 3a: Treg as receiver, <60 vs >60 yrs
+netVisual_bubble(cellchat_all$merged, targets.use = "Treg", comparison = c(1, 2),
+                 max.dataset = 2, angle.x = 90, remove.isolate = TRUE,
+                 title.name = "Treg as receiver (<60 vs >60 yrs)", color.text = unname(age_cols))
+
+# Fig S3a: differential interaction strength
+netVisual_heatmap(cellchat_all$merged, measure = "weight", color.heatmap = c("blue", "red"),
+                  title.name = "Differential interaction strength (<60 vs >60 yrs)")
+
+# Fig S3b: outgoing and incoming interaction strength
+g.under60 <- netAnalysis_signalingRole_scatter(cellchat_all[["<60 yrs"]], title = "<60 yrs")
+g.over60 <- netAnalysis_signalingRole_scatter(cellchat_all[[">60 yrs"]], title = ">60 yrs")
+xr <- range(c(g.under60$data$x, g.over60$data$x)); yr <- range(c(g.under60$data$y, g.over60$data$y))
+(g.under60 + xlim(xr) + ylim(yr)) | (g.over60 + xlim(xr) + ylim(yr))
+
+# Fig 3b: ligand and receptor transcripts in representative FOVs
+zoom_interaction <- function(obj, cells, molecules, pad_um = 30, fov = "B12_S4_MPN403") {
+  xy <- GetTissueCoordinates(obj[[fov]], which = "centroids")
+  xy <- xy[xy$cell %in% cells, ]
+  obj[["zoom"]] <- Crop(obj[[fov]], x = range(xy$x) + c(-1, 1) * pad_um / 0.12028,
+                        y = range(xy$y) + c(-1, 1) * pad_um / 0.12028, coords = "plot")
+  ImageDimPlot(obj, fov = "zoom", group.by = "FinalCellType", cols = all_palette, border.color = "black",
+               molecules = molecules, mols.cols = c("red", "cyan"), mols.size = 0.8, axes = FALSE)
+}
+
+# Fig 3c: Treg gene expression along the effector trajectory by age
+sce$Age_group <- factor(treg_obj$Age_group, levels = c("<60 yrs", ">60 yrs"))
+traj_genes <- c("FOXP3", "IKZF2", "IL2RA", "TIGIT")
+sce_ts <- fitGAM(counts = counts(sce), sds = sds, conditions = sce$Age_group, nknots = 5,
+                 offset = log(colSums(counts(sce))), genes = which(rownames(sce) %in% traj_genes))
+age_test <- conditionTest(sce_ts, lineages = TRUE)
+print(age_test)
+
+pt <- slingPseudotime(sds)
+eff_lineage <- which(sapply(slingLineages(sds), function(l) tail(l, 1)) == "3")
+cells_eff <- data.frame(cell = rownames(pt), pseudotime = pt[, eff_lineage]) %>%
+  filter(!is.na(pseudotime)) %>%
+  mutate(age = treg_obj@meta.data[cell, "Age_group"], state = treg_obj@meta.data[cell, "state"]) %>%
+  filter(state %in% c("Naive", "Transition", "Effector"))
+expr <- FetchData(treg_obj, vars = traj_genes, layer = "data", cells = cells_eff$cell)
+gdf <- cbind(cells_eff, expr) %>% pivot_longer(all_of(traj_genes), names_to = "gene") %>%
+  mutate(gene = factor(gene, levels = traj_genes), age = factor(age, levels = c("<60 yrs", ">60 yrs")))
+p_genes <- ggplot(gdf, aes(pseudotime, value, colour = age, fill = age)) +
+  geom_smooth(method = "gam", formula = y ~ s(x, k = 5), linewidth = 0.9, alpha = 0.15) +
+  facet_grid(gene ~ ., scales = "free_y", switch = "y") +
+  scale_colour_manual(values = age_cols) + scale_fill_manual(values = age_cols) +
+  labs(x = NULL, y = "Normalized expression level") +
+  theme_classic()
+p_strip <- ggplot(cells_eff, aes(pseudotime, factor(age, levels = c("<60 yrs", ">60 yrs")), colour = state)) +
+  geom_jitter(height = 0.3, width = 0, size = 0.6) +
+  scale_colour_manual(values = c(Naive = "#BDBDBD", Transition = "#D6604D", Effector = "#F4A582")) +
+  labs(x = "Pseudotime", y = NULL) +
+  theme_classic()
+p_genes / p_strip + plot_layout(heights = c(4, 1.2))
+
+# Treg zone analysis
+zone_levels <- c("<15um", "15-50um", "50-100um", ">100um")
+md <- cosmx_obj@meta.data %>%
+  transmute(cellID = colnames(cosmx_obj), Patient_ID, Age_group,
+            FOV_ID = paste(Patient_ID, fov, sep = "_"),
+            FinalCellType = as.character(FinalCellType),
+            community = as.character(community),
+            X = x_slide_mm * 1000, Y = y_slide_mm * 1000,
+            is_treg = FinalCellType == "Treg")
+treg_fovs <- md %>% group_by(FOV_ID) %>% filter(sum(is_treg) >= 1) %>% pull(FOV_ID) %>% unique()
+
+anchor_distance <- function(md, anchor) {
+  d <- rep(NA_real_, nrow(md))
+  for (i in split(seq_len(nrow(md)), md$Patient_ID)) {
+    a <- i[anchor[i]]
+    if (length(a) < 3) next
+    nn <- nn2(as.matrix(md[a, c("X", "Y")]), as.matrix(md[i, c("X", "Y")]), k = 2)
+    self <- md$cellID[a][nn$nn.idx[, 1]] == md$cellID[i]
+    d[i] <- ifelse(self, nn$nn.dists[, 2], nn$nn.dists[, 1])
+  }
+  factor(as.character(cut(d, c(-Inf, 15, 50, 100, Inf), labels = zone_levels)), levels = zone_levels)
+}
+
+treg_zones <- function(md, anchor) {
+  zone <- anchor_distance(md, anchor)
+  anchors_fov <- tapply(anchor, md$FOV_ID, sum)
+  keep_fov <- intersect(treg_fovs, names(anchors_fov)[anchors_fov >= 1])
+  keep_fov <- keep_fov[!sub("_.*", "", keep_fov) %in% names(which(tapply(anchor, md$Patient_ID, sum) < 3))]
+  md %>% mutate(TregZone = zone, is_anchor = anchor) %>%
+    filter(FOV_ID %in% keep_fov, !is.na(TregZone)) %>%
+    mutate(FinalCellType = ifelse(is_anchor, paste0(FinalCellType, "_anchor"), FinalCellType)) %>%
+    count(Patient_ID, Age_group, FOV_ID, TregZone, FinalCellType) %>%
+    complete(nesting(Patient_ID, Age_group, FOV_ID), TregZone, FinalCellType, fill = list(n = 0)) %>%
+    group_by(FOV_ID, FinalCellType) %>%
+    mutate(type_cells = sum(n), freq = ifelse(type_cells > 0, 100 * n / type_cells, NA)) %>%
+    ungroup()
+}
+
+zone_ttest <- function(cnt) {
+  pt <- cnt %>% filter(is.finite(freq)) %>%
+    group_by(FinalCellType, TregZone, Age_group, Patient_ID) %>%
+    summarise(freq = mean(freq), .groups = "drop")
+  st <- pt %>% group_by(FinalCellType, TregZone) %>%
+    filter(sum(Age_group == "<60 yrs") >= 2, sum(Age_group == ">60 yrs") >= 2, any(freq != 0)) %>%
+    summarise(mean_under60 = mean(freq[Age_group == "<60 yrs"]), mean_over60 = mean(freq[Age_group == ">60 yrs"]),
+              p_ttest = t.test(freq[Age_group == ">60 yrs"], freq[Age_group == "<60 yrs"], var.equal = TRUE)$p.value,
+              .groups = "drop")
+  list(per_patient = pt, stats = st)
+}
+
+zone_results <- lapply(setNames(hubs, paste0("C", hubs)), function(k)
+  zone_ttest(treg_zones(md, md$is_treg & md$community == k)))
+for (k in names(zone_results)) {
+  write.csv(zone_results[[k]]$per_patient, paste0("TregZone_", k, "_perPatient.csv"), row.names = FALSE)
+  write.csv(zone_results[[k]]$stats, paste0("TregZone_", k, "_stats.csv"), row.names = FALSE)
+}
+
+# Fig 3d-f, S3d-f: cell type frequency across distance zones from Tregs in C1, C2 and C9
+zone_profile <- function(res, title) {
+  pt <- filter(res$per_patient, !grepl("_anchor$", FinalCellType))
+  stars <- res$stats %>% filter(p_ttest < 0.05) %>%
+    mutate(star = as.character(cut(p_ttest, c(-Inf, 0.001, 0.01, 0.05), c("***", "**", "*"))))
+  ggplot(pt, aes(TregZone, freq, colour = factor(Age_group, levels = c("<60 yrs", ">60 yrs")),
+                 group = factor(Age_group, levels = c("<60 yrs", ">60 yrs")))) +
+    stat_summary(fun = mean, geom = "line", position = position_dodge(0.3)) +
+    stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, position = position_dodge(0.3)) +
+    geom_point(position = position_dodge(0.3), size = 1, alpha = 0.6) +
+    geom_text(data = filter(stars, !grepl("_anchor$", FinalCellType)), aes(TregZone, Inf, label = star),
+              inherit.aes = FALSE, vjust = 1.2) +
+    facet_wrap(~ FinalCellType, scales = "free_y", ncol = 6) +
+    scale_colour_manual(values = age_cols, name = NULL) +
+    labs(x = "Distance to Treg", y = "Frequency (%)", title = title) +
+    theme_bw() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+for (k in names(zone_results)) print(zone_profile(zone_results[[k]], k))
+
+# Fig S3c: representative FOV of Treg distance zones
+cosmx_obj$TregZoneLab <- ifelse(md$is_treg, "Treg", as.character(anchor_distance(md, md$is_treg)))
+ImageDimPlot(cosmx_obj, fov = "B12_S4_MPN403", group.by = "TregZoneLab", size = 0.8, border.size = NA,
+             cols = c("Treg" = "#3B2FE8", "<15um" = "#1B5E20", "15-50um" = "#4C9A52",
+                      "50-100um" = "#9BC995", ">100um" = "#E3EFE1"))
+
+# Fig 3g: TIGIT, PDCD1 and TNFRSF8 in Tregs across C1, C2 and C9
+treg_hub <- subset(cosmx_obj, subset = FinalCellType == "Treg" & community %in% hubs)
+treg_hub$community <- droplevels(treg_hub$community)
+vln_list <- lapply(c("TIGIT", "PDCD1", "TNFRSF8"), function(g) {
+  r <- community_clusrank(treg_hub, "Treg", g)
+  ymax <- max(r$data$value)
+  VlnPlot(treg_hub, features = g, group.by = "community", cols = community_palette, log = FALSE, adjust = 0.4) +
+    stat_pvalue_manual(r$stats %>% mutate(label = ifelse(p.adj < 0.05, signif(p.adj, 2), "ns")),
+                       label = "label", y.position = ymax * c(1.08, 1.18, 1.28)) +
+    labs(x = NULL, y = paste(g, "expression")) + NoLegend()
+})
+wrap_plots(vln_list, nrow = 1)
+
+# Fig 3h-j: Treg as receiver within C2, C1 and C9
+community_types <- list(
+  "1" = c("Treg", "CD8_T", "Mac", "Mac_RTM", "Mac_LAM", "Mac_ISG", "Mono", "Fibroblast", "Tumour"),
+  "2" = c("Treg", "CD8_T", "CD4_T", "Mac", "Mac_RTM", "cDC2", "Mono", "Fibroblast", "Tumour", "Pericyte", "BEC"),
+  "9" = c("CD4_T", "CD4_Tfh", "Treg", "CD8_T", "NK", "B", "Plasma", "Mac", "Mac_RTM", "Mac_LAM",
+          "Mac_ISG", "Mac_Reg", "Mono", "cDC1", "cDC2", "mregDC", "DC_ISG", "pDC", "Langerhans", "Fibroblast"))
+cellchat_comm <- lapply(names(community_types), function(k) {
+  so <- subset(cosmx_obj, subset = community == k & FinalCellType %in% community_types[[k]])
+  so$FinalCellType <- droplevels(factor(so$FinalCellType))
+  run_by_age(so)
+})
+names(cellchat_comm) <- paste0("C", names(community_types))
+for (k in c("C2", "C1", "C9")) {
+  print(netVisual_bubble(cellchat_comm[[k]]$merged, targets.use = "Treg",
+                         comparison = c(1, 2), max.dataset = 2, angle.x = 90, remove.isolate = TRUE,
+                         title.name = paste("Treg as receiver within", k), color.text = unname(age_cols)))
+}
