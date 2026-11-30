@@ -8,7 +8,7 @@ The repository contains the spatial transcriptomics (CosMx), spatial proteomics 
 
 | Folder | Data | Language | Figures |
 |---|---|---|---|
-| `6k_CosMx/` | CosMx 6K spatial transcriptomics, melanoma | R | Fig 1–3, Supplementary Fig 1–3 |
+| `6k_CosMx/` | CosMx 6K spatial transcriptomics, melanoma | R, Python | Fig 1–3, Supplementary Fig 1–3 |
 | `MACSima/` | MACSima spatial proteomics, melanoma | Python | Fig 4, Supplementary Fig 4 |
 | `scRNAseq_HCC/` | In-house BD Rhapsody scRNA-seq, PBMCs from healthy controls and HCC | R | Fig 5, Supplementary Fig 5 |
 | `publiclymined/MelanomaTIL/` | Public scRNA-seq of metastatic melanoma | R | Fig 5, Supplementary Fig 5 |
