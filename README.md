@@ -12,8 +12,8 @@ The repository contains the spatial transcriptomics (CosMx), spatial proteomics 
 | `MACSima/` | MACSima spatial proteomics, melanoma | Python | Fig 4, Supplementary Fig 4 |
 | `scRNAseq_HCC/` | In-house BD Rhapsody scRNA-seq, PBMCs from healthy controls and HCC | R | Fig 5, Supplementary Fig 5 |
 | `publiclymined/MelanomaTIL/` | Public scRNA-seq of metastatic melanoma | R | Fig 5, Supplementary Fig 5 |
-| `publiclymined/MASSPilotPBMC/` | Published ageing PBMC scRNA-seq cohort (MASS Pilot) | R | Fig 5 |
-| `publiclymined/LifespanPBMC/` | Multi-cohort ageing PBMC atlas (eight cohorts) | Python | Fig 5, Supplementary Fig 5 |
+| `publiclymined/MASSPilotPBMC/` | Published aging PBMC scRNA-seq cohort (MASS Pilot) | R | Fig 5 |
+| `publiclymined/LifespanPBMC/` | Multi-cohort aging PBMC atlas (eight cohorts) | Python | Fig 5, Supplementary Fig 5 |
 
 ---
 
