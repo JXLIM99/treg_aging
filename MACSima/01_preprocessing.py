@@ -24,7 +24,7 @@ for meta in roi_meta.itertuples():
     cells = expand_labels(nuclei, distance=3 / PIXEL_SIZE)
     tifffile.imwrite(OUT_DIR / f"ROI{meta.roi}_cells.tif", cells.astype(np.int32))
 
-    # Cycle alignment to cycle-1 DAPI and marker quantification
+    # Cycle alignment to cycle-1 DAPI and marker quantification (background-corrected stain images)
     df = pd.DataFrame(regionprops_table(cells, properties=["label", "centroid"]))
     df["nucleus_area_um2"] = np.bincount(nuclei.ravel(), minlength=cells.max() + 1)[df.label] * PIXEL_SIZE ** 2
     dapi_corr = []
