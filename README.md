@@ -1,6 +1,6 @@
 # treg_aging
 
-The repository contains the spatial transcriptomics (CosMx), spatial proteomics (MACSima) and single-cell RNA-seq analyses. Each folder covers one dataset, and scripts are named after the figure panels they produce. Where a script says a test was run in GraphPad Prism, the script exports the table that was analysed in Prism.
+The repository contains the spatial transcriptomics (CosMx), spatial proteomics (MACSima) and single-cell RNA-seq analyses. Each folder covers one dataset, and scripts are named after the figure panels they produce. 
 
 ---
 
